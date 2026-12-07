@@ -1,0 +1,403 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model & Architecture Overview
+    // ===============================================================
+    //
+    // Collection: users/{userId}
+    // Document ID: Firebase Auth UID
+    // Fields:
+    //   - uid: string (required, immutable, matches request.auth.uid)
+    //   - name: string (required, 1-100 chars)
+    //   - email: string (required, valid email, max 120 chars)
+    //   - profileImageUrl: string (optional, URL, max 1000 chars)
+    //   - memberType: string (optional, max 50 chars)
+    //   - phone: string (optional, max 30 chars)
+    //   - bio: string (optional, max 500 chars)
+    //   - height, weight, age: string (optional, max 20 chars each)
+    //   - bodyType, faceShape, skinTone, contrastLevel: string (optional, max 50 chars each)
+    //   - hairType, beardStyle, stylePreference: string (optional, max 50 chars each)
+    //   - dressOccasion, fragrancePreference: string (optional, max 100 chars each)
+    //   - goals: list of strings (optional, max 30 items)
+    //   - unlockedTrainingIds: list of strings (optional, max 100 items)
+    //   - isSubscribed: bool (optional)
+    //   - subscriptionExpiresAt: timestamp (optional)
+    //   - savedHaircutIds: list of strings (optional, max 100 items)
+    //   - savedOutfitIds: list of strings (optional, max 100 items)
+    //   - createdAt: timestamp (optional, immutable)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Subcollection: users/{userId}/progress/{trainingId}
+    // Fields:
+    //   - trainingId: string (required, max 100 chars)
+    //   - trainingTitle: string (required, max 150 chars)
+    //   - lastModuleIndex, lastScreenIndex: number (optional, >= 0)
+    //   - lastSessionId, lastSessionTitle: string (optional, max 150 chars)
+    //   - completedSessionIds: list of strings (optional, max 300 items)
+    //   - completedModuleIndices: list of numbers (optional, max 50 items)
+    //   - updatedAt: timestamp (required)
+    //
+    // Subcollection: users/{userId}/bookmarks/{bookmarkId}
+    // Fields:
+    //   - id, trainingId, moduleId, sessionId, screenId: string (required, max 100 chars)
+    //   - trainingTitle, moduleTitle, sessionTitle, screenTitle: string (required, max 150 chars)
+    //   - screenIndex: number (optional, >= 0)
+    //   - screenPreviewText: string (optional, max 1000 chars)
+    //   - screenImageUrl, coverImageUrl: string (optional, URL, max 1000 chars)
+    //   - createdAt: timestamp (required)
+    //
+    // Subcollection: users/{userId}/wardrobe/{docId}
+    // Fields:
+    //   - customItems: list of maps (optional, max 100 items)
+    //   - predefinedItemIds: list of strings (optional, max 200 items)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Collection: trainings/{trainingId}
+    // Fields: Course content and catalog (read: public/auth, write: admin)
+    //
+    // Collection: haircuts/{haircutId}
+    // Fields: Haircut styles, face shapes recommendations (read: auth, write: admin)
+    //
+    // Collection: outfits/{outfitId}
+    // Fields: Outfits and style inspirations (read: auth, create: auth/valid, update/delete: admin or creator)
+    //
+    // Collection: products/{productId}
+    // Fields: Shopping affiliate catalog (read: auth, write: admin)
+    //
+    // Collection: plans/{planId}
+    // Fields: Subscription plans and pricing (read: public, write: admin)
+    //
+    // Collection: daily_recommendations/{recId}
+    // Fields: Daily curated recommendation (read: auth, write: admin)
+    //
+    // Collection: orders/{orderId} & subscriptions/{subId}
+    // Fields: Payment records (read: owner/admin, write: admin/cloud functions only)
+    //
+    // Collection: entitlements/{email}
+    // Fields: Unlocked courses by email (read: owner matching email, write: admin/cloud functions only)
+    //
+    // Collection: waitlist/{leadId}
+    // Fields: VIP landing page leads (create: public/valid, read/update/delete: admin)
+    //
+    // Collection: account_deletion_requests/{requestId}
+    // Fields: Privacy compliance requests (create: public/valid, read/update/delete: admin)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Verifica se a requisição é de um usuário autenticado
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    // Verifica se o usuário autenticado é o dono do ID fornecido
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verifica se o usuário possui privilégios de administrador
+    // Suporta: Custom Claims (admin / role == 'admin') ou documento na coleção /admins/{uid}
+    function isAdmin() {
+      return isAuthenticated() && (
+        (request.auth.token.keys().hasAny(['admin']) && request.auth.token.admin == true) ||
+        (request.auth.token.keys().hasAny(['role']) && request.auth.token.role == 'admin') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validação de string com limites de tamanho
+    function validStringLength(text, minLen, maxLen) {
+      return text is string && text.size() >= minLen && text.size() <= maxLen;
+    }
+
+    // Validação de string opcional (se presente, deve respeitar tipos e limites)
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() >= minLen && data[field].size() <= maxLen);
+    }
+
+    // Validação de formato de e-mail
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 120 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validação de URL segura (http ou https)
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 1000 &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    // Validação de URL opcional
+    function isValidOptionalUrl(data, field) {
+      return !(field in data) || data[field] == null || isValidUrl(data[field]);
+    }
+
+    // Validação de lista com limite máximo de elementos
+    function isValidList(data, field, maxSize) {
+      return !(field in data) || data[field] == null || (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    // Validação de número positivo ou zero
+    function isPositiveOrZero(num) {
+      return (num is int || num is float) && num >= 0;
+    }
+
+    // Verifica se o UID não foi alterado na atualização
+    function uidNotModified() {
+      return !('uid' in request.resource.data) || request.resource.data.uid == resource.data.uid;
+    }
+
+    // Verifica se campos imutáveis não foram alterados
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    // Validação de perfil de usuário na criação
+    function isValidUserCreate(userId, data) {
+      return (data.uid == userId) &&
+        validStringLength(data.name, 1, 100) &&
+        isValidEmail(data.email) &&
+        isValidOptionalUrl(data, 'profileImageUrl') &&
+        isValidOptionalString(data, 'memberType', 1, 50) &&
+        isValidOptionalString(data, 'phone', 1, 30) &&
+        isValidOptionalString(data, 'bio', 0, 500) &&
+        isValidList(data, 'goals', 30) &&
+        isValidList(data, 'unlockedTrainingIds', 100) &&
+        isValidList(data, 'savedHaircutIds', 100) &&
+        isValidList(data, 'savedOutfitIds', 100);
+    }
+
+    // Validação de perfil de usuário na atualização
+    function isValidUserUpdate(userId, data) {
+      return uidNotModified() &&
+        areImmutableFieldsUnchanged(['createdAt']) &&
+        (!('name' in data) || validStringLength(data.name, 1, 100)) &&
+        (!('email' in data) || isValidEmail(data.email)) &&
+        isValidOptionalUrl(data, 'profileImageUrl') &&
+        isValidOptionalString(data, 'memberType', 1, 50) &&
+        isValidOptionalString(data, 'phone', 1, 30) &&
+        isValidOptionalString(data, 'bio', 0, 500) &&
+        isValidList(data, 'goals', 30) &&
+        isValidList(data, 'unlockedTrainingIds', 100) &&
+        isValidList(data, 'savedHaircutIds', 100) &&
+        isValidList(data, 'savedOutfitIds', 100);
+    }
+
+    // Validação de progresso do aluno
+    function isValidProgress(data) {
+      return validStringLength(data.trainingId, 1, 100) &&
+        validStringLength(data.trainingTitle, 1, 150) &&
+        isValidList(data, 'completedSessionIds', 300) &&
+        isValidList(data, 'completedModuleIndices', 50) &&
+        (!('lastModuleIndex' in data) || isPositiveOrZero(data.lastModuleIndex)) &&
+        (!('lastScreenIndex' in data) || isPositiveOrZero(data.lastScreenIndex));
+    }
+
+    // Validação de favoritos (bookmarks)
+    function isValidBookmark(data) {
+      return validStringLength(data.id, 1, 150) &&
+        validStringLength(data.trainingId, 1, 100) &&
+        validStringLength(data.sessionId, 1, 100) &&
+        validStringLength(data.screenId, 1, 100) &&
+        validStringLength(data.screenTitle, 1, 150) &&
+        isValidOptionalString(data, 'screenPreviewText', 0, 1000) &&
+        isValidOptionalUrl(data, 'screenImageUrl') &&
+        isValidOptionalUrl(data, 'coverImageUrl');
+    }
+
+    // Validação de outfit criado por usuário
+    function isValidOutfit(data) {
+      return validStringLength(data.title, 1, 150) &&
+        validStringLength(data.description, 1, 1000) &&
+        validStringLength(data.styleCategory, 1, 100) &&
+        validStringLength(data.occasion, 1, 100) &&
+        isValidUrl(data.imageUrl) &&
+        isValidList(data, 'pieces', 20);
+    }
+
+    // Validação de inscrição na lista VIP / Waitlist
+    function isValidWaitlistEntry(data) {
+      return isValidEmail(data.email) &&
+        isValidOptionalString(data, 'source', 1, 100);
+    }
+
+    // Validação de solicitação de exclusão de conta
+    function isValidDeletionRequest(data) {
+      return isValidEmail(data.email) &&
+        validStringLength(data.status, 1, 30) &&
+        isValidOptionalString(data, 'reason', 0, 1000) &&
+        isValidOptionalString(data, 'confirmationCode', 1, 100);
+    }
+
+    // ===============================================================
+    // Rules for Collections
+    // ===============================================================
+
+    // 1. Coleção USERS & Subcoleções privadas do usuário
+    match /users/{userId} {
+      // Leitura estrita: apenas o próprio usuário autenticado pode ler seus dados privados (PII protection)
+      allow read: if isOwner(userId) || isAdmin();
+
+      // Criação: somente pelo próprio usuário respeitando validação de schema
+      allow create: if isOwner(userId) && isValidUserCreate(userId, request.resource.data);
+
+      // Atualização: somente pelo próprio usuário (ou admin), impedindo mudança de UID ou createdAt
+      allow update: if (isOwner(userId) && isValidUserUpdate(userId, request.resource.data)) || isAdmin();
+
+      // Exclusão: pelo próprio usuário (recurso de deletar conta no app) ou por admin
+      allow delete: if isOwner(userId) || isAdmin();
+
+      // Subcoleção de Progresso nas aulas (users/{userId}/progress/{trainingId})
+      match /progress/{trainingId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create, update: if isOwner(userId) && isValidProgress(request.resource.data);
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      // Subcoleção de Favoritos (users/{userId}/bookmarks/{bookmarkId})
+      match /bookmarks/{bookmarkId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create, update: if isOwner(userId) && isValidBookmark(request.resource.data);
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      // Subcoleção de Guarda-Roupa Virtual (users/{userId}/wardrobe/{docId})
+      match /wardrobe/{docId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create, update: if isOwner(userId) &&
+          isValidList(request.resource.data, 'customItems', 100) &&
+          isValidList(request.resource.data, 'predefinedItemIds', 200);
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+    }
+
+    // 2. Coleção de TREINAMENTOS (trainings)
+    match /trainings/{trainingId} {
+      // Catálogo público para visualização no site institucional e no aplicativo
+      allow read: if true;
+      // Modificação restrita a administradores e ao Content Creator autenticado
+      allow write: if isAdmin();
+    }
+
+    // 3. Coleção de CORTES DE CABELO / VISAGISMO (haircuts)
+    match /haircuts/{haircutId} {
+      // Disponível para consulta de todos os usuários autenticados
+      allow read: if isAuthenticated();
+      // Cadastros e alterações gerenciados exclusivamente por administradores
+      allow write: if isAdmin();
+    }
+
+    // 4. Coleção de OUTFITS E LOOKS (outfits)
+    match /outfits/{outfitId} {
+      // Usuários autenticados podem explorar a galeria de looks
+      allow read: if isAuthenticated();
+
+      // Usuários autenticados podem submeter criações de look com validação de dados
+      allow create: if isAuthenticated() && isValidOutfit(request.resource.data);
+
+      // Atualização ou exclusão apenas por administradores ou pelo criador do outfit
+      allow update, delete: if isAdmin() || (
+        isAuthenticated() &&
+        resource.data.creatorUid == request.auth.uid
+      );
+    }
+
+    // 5. Coleção de PRODUTOS DO SHOPPING & AFILIADOS (products)
+    match /products/{productId} {
+      // Vitrine acessível para usuários autenticados
+      allow read: if isAuthenticated();
+      // Gestão de produtos, cupons e links restrita a administradores
+      allow write: if isAdmin();
+    }
+
+    // 6. Coleção de PLANOS & ASSINATURAS (plans)
+    match /plans/{planId} {
+      // Preços e termos de planos são públicos para renderização do checkout
+      allow read: if true;
+      // Alterações de valores e planos restritas a administradores
+      allow write: if isAdmin();
+    }
+
+    // 7. Coleção de RECOMENDAÇÕES DO DIA (daily_recommendations)
+    match /daily_recommendations/{recId} {
+      // Visualização pelo aplicativo por usuários autenticados
+      allow read: if isAuthenticated();
+      // Criação e destaque pelo Content Creator / Admin
+      allow write: if isAdmin();
+    }
+
+    // 8. Coleção de ORDENS DE COMPRA (orders)
+    match /orders/{orderId} {
+      // Usuário pode consultar apenas ordens vinculadas ao seu UID ou ao seu e-mail autenticado
+      allow read: if isAuthenticated() && (
+        resource.data.userId == request.auth.uid ||
+        (request.auth.token.email != null && resource.data.payerEmail == request.auth.token.email.lower()) ||
+        isAdmin()
+      );
+      // Escrita restrita a Cloud Functions (Admin SDK ignora regras)
+      allow write: if false;
+    }
+
+    // 9. Coleção de ENTITLEMENTS (direitos de acesso por e-mail)
+    match /entitlements/{email} {
+      // O usuário logado só pode consultar o entitlement correspondente ao seu próprio e-mail verificado
+      allow read: if isAuthenticated() &&
+        request.auth.token.email != null &&
+        request.auth.token.email.lower() == email.lower();
+      // Escrita restrita ao backend (Cloud Functions com Admin SDK)
+      allow write: if false;
+    }
+
+    // 10. Coleção de ASSINATURAS RECORRENTES (subscriptions)
+    match /subscriptions/{subscriptionId} {
+      allow read: if isAuthenticated() && (
+        resource.data.userId == request.auth.uid ||
+        (request.auth.token.email != null && resource.data.payerEmail == request.auth.token.email.lower()) ||
+        isAdmin()
+      );
+      allow write: if false;
+    }
+
+    // 11. Coleção WAITLIST / LEADS DA LANDING PAGE (waitlist)
+    match /waitlist/{leadId} {
+      // Visitantes da landing page podem registrar seu e-mail na lista VIP
+      allow create: if isValidWaitlistEntry(request.resource.data);
+      // Dados de contato e e-mails coletados são confidenciais (somente admin lê ou exporta)
+      allow read, update, delete: if isAdmin();
+    }
+
+    // 12. Coleção de SOLICITAÇÕES DE EXCLUSÃO DE CONTA (account_deletion_requests)
+    match /account_deletion_requests/{requestId} {
+      // Formulário público para cumprimento de diretrizes Apple/Google e LGPD
+      allow create: if isValidDeletionRequest(request.resource.data);
+      // Processamento e leitura exclusivos de administradores
+      allow read, update, delete: if isAdmin();
+    }
+
+    // 13. Coleção de ADMINISTRADORES (admins)
+    match /admins/{userId} {
+      // O usuário pode verificar se ele mesmo consta na lista de admins
+      allow read: if isOwner(userId);
+      // Nenhum usuário pode se autopromover via cliente
+      allow write: if false;
+    }
+
+    // 14. BLOQUEIO PADRÃO (Default Deny)
+    // Qualquer coleção não mapeada explicitamente tem acesso completamente negado
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

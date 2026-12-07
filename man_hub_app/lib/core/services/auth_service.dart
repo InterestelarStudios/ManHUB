@@ -356,7 +356,11 @@ class AuthService extends ChangeNotifier {
         final GoogleAuthProvider googleProvider = GoogleAuthProvider();
         return await auth.signInWithPopup(googleProvider);
       } else {
-        final GoogleSignIn googleSignIn = GoogleSignIn();
+        const String webClientId =
+            '495141513520-l9al5b7r2gfe1bsqeopnsjrjvb7bbrsf.apps.googleusercontent.com';
+        final GoogleSignIn googleSignIn = GoogleSignIn(
+          serverClientId: webClientId,
+        );
         final GoogleSignInAccount? googleUser = await googleSignIn.signIn();
 
         if (googleUser == null) {
@@ -376,7 +380,7 @@ class AuthService extends ChangeNotifier {
       throw _getErrorMessage(e);
     } catch (e) {
       debugPrint('Erro no login com Google: $e');
-      throw 'Não foi possível autenticar com o Google. Tente novamente.';
+      throw 'Não foi possível autenticar com o Google ($e).';
     }
   }
 

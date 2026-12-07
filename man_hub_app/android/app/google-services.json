@@ -14,6 +14,22 @@
       },
       "oauth_client": [
         {
+          "client_id": "495141513520-a0pc1cpcn6adi165p04cm2ejh04pcnhs.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.interestelar.manhub",
+            "certificate_hash": "2e2ef47225dd00d5c76ff500d7718733df7a78f5"
+          }
+        },
+        {
+          "client_id": "495141513520-lr47b7v9vkt0pdhtpds3dctp9b616es4.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.interestelar.manhub",
+            "certificate_hash": "9dbeceac9e65f8bdac344b19d818d8b894ccc58e"
+          }
+        },
+        {
           "client_id": "495141513520-l9al5b7r2gfe1bsqeopnsjrjvb7bbrsf.apps.googleusercontent.com",
           "client_type": 3
         }
